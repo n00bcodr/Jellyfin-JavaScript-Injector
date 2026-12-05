@@ -151,7 +151,7 @@ namespace Jellyfin.Plugin.JavaScriptInjector.Controllers
                 return true;
             }
 
-            builder.AppendLine($"/* {(hasSrc ? "External" : "Module")} Script: {entry.Name.Replace("*/", "* /")} */");
+            builder.AppendLine($"/* {(hasSrc ? "External" : "Module")} Script: {SafeComment(entry.Name)} */");
             builder.AppendLine("(function() { try {");
             builder.AppendLine("var s = document.createElement('script');");
             if (entry.Module)
@@ -165,6 +165,58 @@ namespace Jellyfin.Plugin.JavaScriptInjector.Controllers
             builder.AppendLine("document.head.appendChild(s);");
             builder.AppendLine("} catch (e) { console.error('Error loading script:', e); } })();");
             return true;
+        }
+
+        /// <summary>
+        /// Emits an inline (classic) script as its own &lt;script&gt; element rather than
+        /// concatenating it into the bundle. Each element is parsed separately, so a
+        /// syntax error in one script can no longer stop every other script in the
+        /// bundle from running. Inserted inline scripts execute synchronously on
+        /// appendChild, so run order and timing are unchanged.
+        /// </summary>
+        private static void AppendInlineScript(StringBuilder builder, CustomJavaScriptEntry entry, string label, string errorMessage)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Script))
+            {
+                return;
+            }
+
+            // The user's code plus its runtime try/catch. Names only ever reach the JS as
+            // JSON-encoded string literals or sanitized comments, so quotes, "*/" or
+            // newlines in a name can't break the generated code.
+            var wrapped = new StringBuilder();
+            wrapped.AppendLine("(function() { try {");
+            wrapped.AppendLine(entry.Script);
+            wrapped.AppendLine($"}} catch (e) {{ console.error({JsonSerializer.Serialize(errorMessage)}, e); }} }})();");
+            // Names the script in devtools, so a syntax error points at the script that has it.
+            wrapped.Append("//# sourceURL=JavaScriptInjector/").Append(SafeSourceUrlName(entry.Name)).Append(".js");
+
+            builder.AppendLine($"/* {SafeComment(label)} */");
+            builder.AppendLine("(function() { try {");
+            builder.AppendLine("var s = document.createElement('script');");
+            builder.AppendLine($"s.textContent = {JsonSerializer.Serialize(wrapped.ToString())};");
+            builder.AppendLine("document.head.appendChild(s);");
+            builder.AppendLine($"}} catch (e) {{ console.error({JsonSerializer.Serialize(errorMessage)}, e); }} }})();");
+        }
+
+        /// <summary>
+        /// Makes text safe to place inside a /* */ block comment.
+        /// </summary>
+        private static string SafeComment(string text)
+        {
+            return text.Replace("*/", "* /", StringComparison.Ordinal)
+                .Replace('\r', ' ')
+                .Replace('\n', ' ');
+        }
+
+        /// <summary>
+        /// Reduces a script name to characters that are safe in a sourceURL comment.
+        /// </summary>
+        private static string SafeSourceUrlName(string name)
+        {
+            var chars = name.Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_').ToArray();
+            var result = new string(chars).Trim('_');
+            return result.Length == 0 ? "script" : result;
         }
 
         /// <summary>
@@ -193,13 +245,11 @@ namespace Jellyfin.Plugin.JavaScriptInjector.Controllers
                     continue;
                 }
 
-                if (!string.IsNullOrWhiteSpace(scriptEntry.Script))
-                {
-                    scriptBuilder.AppendLine($"/* User Script: {scriptEntry.Name} */");
-                    scriptBuilder.AppendLine("(function() { try {");
-                    scriptBuilder.AppendLine(scriptEntry.Script);
-                    scriptBuilder.AppendLine("} catch (e) { console.error('Error in Injected JavaScript [\"" + scriptEntry.Name + "\"]:', e); } })();");
-                }
+                AppendInlineScript(
+                    scriptBuilder,
+                    scriptEntry,
+                    $"User Script: {scriptEntry.Name}",
+                    $"Error in Injected JavaScript [\"{scriptEntry.Name}\"]:");
             }
 
             // Filter plugin scripts based on whether they are enabled and match the authentication requirement
@@ -213,13 +263,11 @@ namespace Jellyfin.Plugin.JavaScriptInjector.Controllers
                     continue;
                 }
 
-                if (!string.IsNullOrWhiteSpace(scriptEntry.Script))
-                {
-                    scriptBuilder.AppendLine($"/* Plugin Script: {scriptEntry.Name} (from {scriptEntry.PluginName}) */");
-                    scriptBuilder.AppendLine("(function() { try {");
-                    scriptBuilder.AppendLine(scriptEntry.Script);
-                    scriptBuilder.AppendLine("} catch (e) { console.error('Error in Plugin JavaScript [\"" + scriptEntry.Name + "\" from \"" + scriptEntry.PluginName + "\"]:', e); } })();");
-                }
+                AppendInlineScript(
+                    scriptBuilder,
+                    scriptEntry,
+                    $"Plugin Script: {scriptEntry.Name} (from {scriptEntry.PluginName})",
+                    $"Error in Plugin JavaScript [\"{scriptEntry.Name}\" from \"{scriptEntry.PluginName}\"]:");
             }
 
             return Content(scriptBuilder.ToString(), "application/javascript");
