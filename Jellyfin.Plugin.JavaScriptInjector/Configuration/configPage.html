@@ -129,6 +129,18 @@
                   padding: 1em 1.25em;
                 "
               ></div>
+              <div
+                id="syntaxNotice"
+                style="
+                  display: none;
+                  background-color: rgba(204, 51, 51, 0.12);
+                  border-left: 4px solid #cc3333;
+                  border-radius: 4px;
+                  color: inherit;
+                  margin: 1em 0;
+                  padding: 1em 1.25em;
+                "
+              ></div>
               <br />
 
               <div id="floatingSaveContainer">
@@ -524,6 +536,7 @@
                 lint: readOnly
                   ? false
                   : {
+                      getAnnotations: JavaScriptInjectorConfig.lintScript,
                       options: {
                         esversion: 11,
                         browser: true,
@@ -552,6 +565,74 @@
                 });
               }
             });
+          },
+
+          // Checks a classic (non-module) script with the browser's own parser, using
+          // the same function-body context the server wraps each script in. new Function
+          // only parses the code; it is never called. Returns {ok: true}, {ok: false,
+          // message} or null when the check can't run (e.g. eval blocked by a CSP).
+          checkSyntax: function (code) {
+            try {
+              new Function(code);
+              return { ok: true };
+            } catch (e) {
+              return e instanceof SyntaxError ? { ok: false, message: e.message } : null;
+            }
+          },
+
+          // CodeMirror lint source. JSHint's grammar stops at ES2020, so on its own it
+          // flags valid modern code (class fields, #private, ??=, static blocks) as
+          // errors. For classic scripts the browser's parser is the authority on syntax
+          // errors; JSHint only contributes warnings, and the position of a real error.
+          lintScript: function (text, options) {
+            const jshint = CodeMirror.helpers.lint && CodeMirror.helpers.lint.javascript;
+            const annotations = (jshint ? jshint(text, options) : []).filter(
+              // Semicolon-free code is valid JS; don't flag every line of it.
+              (a) => !/^Missing semicolon/.test(a.message)
+            );
+            if (options.module) {
+              // new Function can't parse import/export, so modules keep JSHint's view.
+              return annotations;
+            }
+            const result = JavaScriptInjectorConfig.checkSyntax(text);
+            if (result === null) {
+              return annotations;
+            }
+            const warnings = annotations.filter((a) => a.severity !== "error");
+            if (result.ok) {
+              return warnings;
+            }
+            const located = annotations.find((a) => a.severity === "error");
+            return [
+              {
+                message: "Syntax error: " + result.message + (located ? " (" + located.message + ")" : ""),
+                severity: "error",
+                from: located ? located.from : CodeMirror.Pos(0, 0),
+                to: located ? located.to : CodeMirror.Pos(0, 1),
+              },
+            ].concat(warnings);
+          },
+
+          // Names enabled inline scripts that won't run because they don't parse. Works
+          // without the code editor, so it also covers the plain-textarea fallback.
+          showSyntaxNotice: function (scripts) {
+            const notice = document.querySelector("#syntaxNotice");
+            const broken = scripts
+              .filter((s) => s.Enabled && !s.Src && !s.Module && s.Script.trim())
+              .map((s) => ({ name: s.Name || "Unnamed Script", result: JavaScriptInjectorConfig.checkSyntax(s.Script) }))
+              .filter((s) => s.result && !s.result.ok);
+            if (broken.length === 0) {
+              notice.style.display = "none";
+              notice.textContent = "";
+              return;
+            }
+            notice.textContent =
+              "Saved, but " +
+              (broken.length === 1 ? "this script has a syntax error" : "these scripts have syntax errors") +
+              " and will be skipped until fixed: " +
+              broken.map((s) => "\"" + s.name + "\" (" + s.result.message + ")").join(", ") +
+              ".";
+            notice.style.display = "block";
           },
 
           // Fades closed entries that won't run (disabled, or blocked external URL).
@@ -859,7 +940,10 @@
 
             JavaScriptInjectorConfig.setupDragAndDrop(detailsElement, dragHandle);
             JavaScriptInjectorConfig.attachCodeEditor(codeTextarea, false, function (annotations) {
-              errorIcon.style.display = annotations && annotations.length > 0 ? "" : "none";
+              // Only real errors get the icon; warnings stay as gutter markers.
+              const errors = (annotations || []).filter((a) => a.severity === "error");
+              errorIcon.style.display = errors.length > 0 ? "" : "none";
+              errorIcon.title = errors.length > 0 ? errors[0].message : "";
             }, moduleCheckbox);
 
             return clone;
@@ -1013,6 +1097,7 @@
               });
 
             JavaScriptInjectorConfig.showSanitizeNotice(changedScriptCount, changedScriptNames);
+            JavaScriptInjectorConfig.showSyntaxNotice(scripts);
 
             ApiClient.getPluginConfiguration(JavaScriptInjectorConfig.pluginId).then(function (
               config
