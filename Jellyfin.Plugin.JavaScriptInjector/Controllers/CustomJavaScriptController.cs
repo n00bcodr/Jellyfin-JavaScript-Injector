@@ -193,8 +193,15 @@ namespace Jellyfin.Plugin.JavaScriptInjector.Controllers
 
             builder.AppendLine($"/* {SafeComment(label)} */");
             builder.AppendLine("(function() { try {");
+            builder.AppendLine($"var code = {JsonSerializer.Serialize(wrapped.ToString())};");
+            // Parse first so a syntax error is reported against the script's name; browsers
+            // otherwise report it at this loader's appendChild call. new Function only parses
+            // the code (it is never called). If eval is blocked by a CSP it throws EvalError,
+            // and the script is inserted anyway, as before.
+            builder.AppendLine("try { new Function(code); } catch (e) { if (e instanceof SyntaxError) {");
+            builder.AppendLine($"console.error({JsonSerializer.Serialize($"JavaScript Injector: skipped \"{entry.Name}\" because it has a syntax error:")}, e.message); return; }} }}");
             builder.AppendLine("var s = document.createElement('script');");
-            builder.AppendLine($"s.textContent = {JsonSerializer.Serialize(wrapped.ToString())};");
+            builder.AppendLine("s.textContent = code;");
             builder.AppendLine("document.head.appendChild(s);");
             builder.AppendLine($"}} catch (e) {{ console.error({JsonSerializer.Serialize(errorMessage)}, e); }} }})();");
         }
