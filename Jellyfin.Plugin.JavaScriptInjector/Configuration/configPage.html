@@ -188,7 +188,16 @@
             <div style="display: flex; align-items: center;">
               <i
                 class="material-icons drag-handle"
-                style="cursor: grab; color: #888; margin-right: 0.25em"
+                style="
+                  cursor: grab;
+                  color: #888;
+                  margin: -0.5em -0.25em -0.5em -0.5em;
+                  padding: 0.5em;
+                  touch-action: none;
+                  user-select: none;
+                  -webkit-user-select: none;
+                  -webkit-touch-callout: none;
+                "
                 title="Drag to reorder"
                 >drag_indicator</i
               >
@@ -735,7 +744,71 @@
             ).element;
           },
 
+          moveDraggedElement: function (container, y) {
+            const dragged = JavaScriptInjectorConfig.draggedElement;
+            const afterElement = JavaScriptInjectorConfig.getDragAfterElement(container, y);
+            if (dragged.nextElementSibling !== afterElement) {
+              container.insertBefore(dragged, afterElement);
+            }
+          },
+
+          // Touch input never fires the HTML5 drag events, so reorder from touch events instead.
+          setupTouchDrag: function (detailsElement, handle) {
+            const edgeSize = 100;
+            const maxScrollStep = 12;
+            let touchY = 0;
+            let startNextSibling = null;
+            let frameId = null;
+
+            // Runs every frame so the page keeps scrolling while the finger rests near an edge.
+            const step = () => {
+              const fromBottom = window.innerHeight - touchY;
+              let speed = 0;
+              if (touchY < edgeSize) {
+                speed = -(1 - Math.max(touchY, 0) / edgeSize);
+              } else if (fromBottom < edgeSize) {
+                speed = 1 - Math.max(fromBottom, 0) / edgeSize;
+              }
+              if (speed) {
+                window.scrollBy(0, speed * maxScrollStep);
+              }
+              JavaScriptInjectorConfig.moveDraggedElement(detailsElement.parentElement, touchY);
+              frameId = requestAnimationFrame(step);
+            };
+
+            handle.addEventListener(
+              "touchmove",
+              (e) => {
+                e.preventDefault();
+                touchY = e.targetTouches[0].clientY;
+                if (frameId === null && !JavaScriptInjectorConfig.draggedElement) {
+                  JavaScriptInjectorConfig.draggedElement = detailsElement;
+                  startNextSibling = detailsElement.nextElementSibling;
+                  detailsElement.style.opacity = "0.4";
+                  frameId = requestAnimationFrame(step);
+                }
+              },
+              { passive: false }
+            );
+
+            const endTouchDrag = () => {
+              if (frameId === null) {
+                return;
+              }
+              cancelAnimationFrame(frameId);
+              frameId = null;
+              detailsElement.style.opacity = "";
+              JavaScriptInjectorConfig.draggedElement = null;
+              if (detailsElement.nextElementSibling !== startNextSibling) {
+                JavaScriptInjectorConfig.markDirty();
+              }
+            };
+            handle.addEventListener("touchend", endTouchDrag);
+            handle.addEventListener("touchcancel", endTouchDrag);
+          },
+
           setupDragAndDrop: function (detailsElement, handle) {
+            JavaScriptInjectorConfig.setupTouchDrag(detailsElement, handle);
             handle.addEventListener("mousedown", () => {
               detailsElement.draggable = true;
             });
@@ -1337,15 +1410,7 @@
                 return;
               }
               e.preventDefault();
-              const afterElement = JavaScriptInjectorConfig.getDragAfterElement(
-                scriptsContainer,
-                e.clientY
-              );
-              if (afterElement == null) {
-                scriptsContainer.appendChild(JavaScriptInjectorConfig.draggedElement);
-              } else {
-                scriptsContainer.insertBefore(JavaScriptInjectorConfig.draggedElement, afterElement);
-              }
+              JavaScriptInjectorConfig.moveDraggedElement(scriptsContainer, e.clientY);
             });
             scriptsContainer.addEventListener("drop", function (e) {
               if (JavaScriptInjectorConfig.draggedElement) {
